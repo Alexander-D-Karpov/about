@@ -236,7 +236,7 @@ type MusicPlugin struct {
 	lovedMu    sync.RWMutex
 
 	spotify  *SpotifyClient
-	lastfm   *LastFMClient
+	lastfm   musicSource
 	tagCache *ArtistTagCache
 
 	spSavedCache map[string]struct{}
@@ -340,6 +340,7 @@ type tagItem struct {
 }
 
 type musicStats struct {
+	Source     string    `json:"source,omitempty"`
 	Scrobbles  statPair  `json:"scrobbles"`
 	Tracks     statPair  `json:"tracks"`
 	Artists    statPair  `json:"artists"`
@@ -406,6 +407,12 @@ func (p *MusicPlugin) computeWeeklyAndDeltas(ctx context.Context, username, peri
 
 		cur, prev := splitWeek(w, now)
 		applySampledDeltas(st, cur, prev)
+		if koito, ok := p.lastfm.(*KoitoClient); ok {
+			_, _, prevFrom, prevTo, _ := periodBounds(period, now)
+			if s, t, a, r, err := koito.countsWindow(ctx, prevFrom, prevTo); err == nil {
+				st.Scrobbles.Prev, st.Tracks.Prev, st.Albums.Prev, st.Artists.Prev = s, t, a, r
+			}
+		}
 		if st.Scrobbles.Cur == 0 {
 			cs, ctr, car, cal := countWindow(cur)
 			st.Scrobbles.Cur, st.Tracks.Cur, st.Artists.Cur, st.Albums.Cur = cs, ctr, car, cal
@@ -447,6 +454,12 @@ func (p *MusicPlugin) computeWeeklyAndDeltas(ctx context.Context, username, peri
 }
 
 func (p *MusicPlugin) applyWindowDeltas(ctx context.Context, username string, curFrom, curTo, prevFrom, prevTo int64, st *musicStats) {
+	if koito, ok := p.lastfm.(*KoitoClient); ok {
+		if s, t, a, r, err := koito.countsWindow(ctx, prevFrom, prevTo); err == nil {
+			st.Scrobbles.Prev, st.Tracks.Prev, st.Albums.Prev, st.Artists.Prev = s, t, a, r
+		}
+		return
+	}
 	prevScrobbles, err := p.lastfm.ScrobbleCountWindow(ctx, username, prevFrom, prevTo)
 	if err != nil {
 		log.Printf("[Music] prev window scrobbles: %v", err)
@@ -555,9 +568,18 @@ func (p *MusicPlugin) enrichAlbumImages(ctx context.Context, items []topItem) {
 
 func (p *MusicPlugin) computeStats(ctx context.Context, username, period string) (*musicStats, error) {
 	now := time.Now()
-	st := &musicStats{Period: period, FetchedAt: now.Unix()}
+	st := &musicStats{Period: period, FetchedAt: now.Unix(), Source: p.musicSourceName()}
 
-	scrobbles, tracks, albums, artists := p.lastfm.TopCounts(ctx, username, period)
+	var scrobbles, tracks, albums, artists int
+	if koito, ok := p.lastfm.(*KoitoClient); ok {
+		var err error
+		scrobbles, tracks, albums, artists, err = koito.counts(ctx, period)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		scrobbles, tracks, albums, artists = p.lastfm.TopCounts(ctx, username, period)
+	}
 	log.Printf("[Music] period totals (%s): scrobbles=%d tracks=%d albums=%d artists=%d", period, scrobbles, tracks, albums, artists)
 	if scrobbles > 0 {
 		st.Scrobbles.Cur = scrobbles
@@ -604,17 +626,26 @@ func (p *MusicPlugin) computeStats(ctx context.Context, username, period string)
 		log.Printf("[Music] top artists (%s): fetched=%d display=%d genres=%d", period, len(allArtists), len(display), len(st.Tags))
 	} else if err != nil {
 		log.Printf("[Music] top artists (%s): %v", period, err)
+		if _, ok := p.lastfm.(*KoitoClient); ok {
+			return nil, err
+		}
 	}
 
 	return st, nil
 }
 
 func NewMusicPlugin(store *storage.Storage, hub *stream.Hub, cfg *config.Config) *MusicPlugin {
+	var source musicSource = NewLastFMClient(cfg.LastFMKey)
+	apiKey := cfg.LastFMKey
+	if cfg.KoitoURL != "" {
+		source = NewKoitoClient(cfg.KoitoURL, cfg.LastFMKey)
+		apiKey = "koito"
+	}
 	p := &MusicPlugin{
 		storage:         store,
 		hub:             hub,
 		cfg:             cfg,
-		apiKey:          cfg.LastFMKey,
+		apiKey:          apiKey,
 		mediaPath:       cfg.MediaPath,
 		httpClient:      NewHTTPClientWithTimeout(15 * time.Second),
 		stopPoll:        make(chan struct{}),
@@ -623,7 +654,7 @@ func NewMusicPlugin(store *storage.Storage, hub *stream.Hub, cfg *config.Config)
 		lovedSet:        make(map[string]struct{}),
 		spSavedCache:    make(map[string]struct{}),
 		spotify:         NewSpotifyClient(cfg.SpotifyClientID, cfg.SpotifyClientSecret, cfg.SpotifyRefreshToken),
-		lastfm:          NewLastFMClient(cfg.LastFMKey),
+		lastfm:          source,
 		statsByPeriod:   map[string]*musicStats{},
 		statsAtByPeriod: map[string]time.Time{},
 		tagCache:        NewArtistTagCache(cfg.DataPath),
@@ -2418,7 +2449,21 @@ func (p *MusicPlugin) statsFresh(period string) bool {
 	if st == nil || statsIncomplete(st) {
 		return false
 	}
+	source := st.Source
+	if source == "" {
+		source = "lastfm"
+	}
+	if source != p.musicSourceName() {
+		return false
+	}
 	return time.Since(p.statsAtByPeriod[period]) < 24*time.Hour
+}
+
+func (p *MusicPlugin) musicSourceName() string {
+	if _, ok := p.lastfm.(*KoitoClient); ok {
+		return "koito"
+	}
+	return "lastfm"
 }
 
 func (p *MusicPlugin) currentStats(period string) *musicStats {

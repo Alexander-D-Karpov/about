@@ -14,6 +14,7 @@ type Config struct {
 	AdminUser         string
 	AdminPass         string
 	LastFMKey         string
+	KoitoURL          string
 	HCGatewayURL      string
 	HCGatewayUser     string
 	HCGatewayPassword string
@@ -49,6 +50,7 @@ func Load() *Config {
 		AdminUser:         getEnv("ADMIN_USER", "admin"),
 		AdminPass:         getEnv("ADMIN_PASS", "password"),
 		LastFMKey:         getEnv("LASTFM_API_KEY", ""),
+		KoitoURL:          strings.TrimRight(getEnv("KOITO_URL", ""), "/"),
 		SteamKey:          getEnv("STEAM_API_KEY", ""),
 		ServicesProxyURL:  strings.TrimSpace(getEnv("SERVICES_PROXY_URL", "")),
 		HCGatewayURL:      getEnv("HCGATEWAY_URL", "https://api.hcgateway.shuchir.dev"),

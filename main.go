@@ -175,6 +175,7 @@ func main() {
 		if music, ok := mp.(*plugins.MusicPlugin); ok {
 			r.HandleFunc("/api/music/stats", music.HandleStatsAPI).Methods("GET")
 			r.HandleFunc("/api/music/now", music.HandleNowAPI).Methods("GET")
+			r.PathPrefix("/api/music/koito-image/").HandlerFunc(music.HandleKoitoImage).Methods("GET")
 		}
 	}
 
