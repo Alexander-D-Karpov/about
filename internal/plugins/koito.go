@@ -326,7 +326,7 @@ func (c *KoitoClient) UserInfo(ctx context.Context, username string) (*MusicUser
 
 func (c *KoitoClient) LovedTracks(ctx context.Context, username string, pages int) ([]LastFMLovedTrack, error) {
 	if !c.legacy.Enabled() {
-		return nil, fmt.Errorf("Koito does not provide loved tracks")
+		return nil, fmt.Errorf("koito does not provide loved tracks")
 	}
 	return c.legacy.LovedTracks(ctx, username, pages)
 }
